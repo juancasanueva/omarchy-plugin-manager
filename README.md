@@ -996,6 +996,7 @@ This uses Quickshell's supported command list instead of a map-to-hash environme
 | `git` | discovery and isolated exact-SHA fetch/ancestry/checkout |
 | `jq` | parsing plugin manifests and the shell configuration |
 | `curl` | fetching the catalog and remote manifests |
+| `setsid`, `setpriv`, `pkill` | running each update-check worker in its own session that ends with the check, even when the shell kills the check |
 | `notify-send` | reporting install and pinned-update outcomes outside the panel |
 | `python3`, `omarchy-plugin-validate`, `qs` | bounded update transaction, staged validation, and post-publication rescan |
 | `/usr/bin/quickshell` | isolated offscreen catalog building with the existing `Model.js` |

@@ -594,6 +594,92 @@ esac
   }
 })
 
+function processStartTime(pid) {
+  const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+  return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
+}
+
+test("SIGKILL of the producer still reaps its workers, and the next check sweeps its directory", async () => {
+  // Quickshell destroys a Process by SIGKILL, which bypasses every trap of the
+  // producer. The kernel parent-death signal must still stop the workers, and
+  // the directory left behind must not outlive the next check.
+  const root = mkdtempSync(join(tmpdir(), "plugin-update-sigkill-test-"))
+  const home = join(root, "home"), runtime = join(root, "runtime"), bin = join(root, "bin")
+  const plugin = join(home, ".config", "omarchy", "plugins", "blocked")
+  const ready = join(root, "ready"), networkFile = join(root, "network-pid")
+  const descendantFile = join(root, "descendant-pid")
+  const liveOther = join(runtime,
+    `omarchy-plugin-manager-updates.${process.pid}.${processStartTime(process.pid)}.0123abcd.0`)
+  const reusedPid = join(runtime,
+    `omarchy-plugin-manager-updates.${process.pid}.1.0123abcd.0`)
+  const legacy = join(runtime, "omarchy-plugin-manager-updates.999999.other.0")
+  const unknownStart = join(runtime, "omarchy-plugin-manager-updates.999999.unknown.0123abcd.0")
+  let child = null, workerSession = 0
+
+  try {
+    for (const path of [join(plugin, ".git"), runtime, bin, liveOther, reusedPid, legacy, unknownStart])
+      mkdirSync(path, { recursive: true })
+    chmodSync(runtime, 0o700)
+    writeFileSync(join(plugin, "manifest.json"), JSON.stringify({ version: "1.0.0" }))
+    executable(join(bin, "git"), `#!/usr/bin/env bash
+path=""; if [ "\${1:-}" = -C ]; then path="$2"; shift 2; fi
+command="\${1:-}"; shift || true
+case "$command" in
+  rev-parse) [ "\${1:-}" = --abbrev-ref ] && printf 'main\\n' || printf '%040d\\n' 0;;
+  ls-remote)
+    [ -n "\${BLOCK:-}" ] || exit 0
+    printf '%s\\n' "$$" > "$NETWORK_PID_FILE"
+    sleep 30 & descendant=$!
+    printf '%s\\n' "$descendant" > "$DESCENDANT_PID_FILE"
+    : > "$READY_FILE"
+    wait "$descendant";;
+  *) exit 1;;
+esac
+`)
+    const environment = {
+      HOME: home, XDG_RUNTIME_DIR: runtime, PATH: `${bin}:${process.env.PATH}`, LC_ALL: "C"
+    }
+    child = spawn("bash", ["-c", updateScript()], {
+      env: {
+        ...process.env, ...environment, BLOCK: "1", READY_FILE: ready,
+        NETWORK_PID_FILE: networkFile, DESCENDANT_PID_FILE: descendantFile
+      },
+      stdio: ["ignore", "ignore", "ignore"]
+    })
+
+    await waitUntil(() => existsSync(ready), "blocked network descendant did not start")
+    const networkPid = Number(readFileSync(networkFile, "utf8").trim())
+    const descendantPid = Number(readFileSync(descendantFile, "utf8").trim())
+    workerSession = processSession(networkPid)
+    assert.notEqual(workerSession, child.pid)
+    const ownDirectory = readdirSync(runtime)
+      .filter(name => name.startsWith(`omarchy-plugin-manager-updates.${child.pid}.`))
+    assert.equal(ownDirectory.length, 1, "producer created its directory")
+
+    const exited = new Promise(resolve => child.once("exit", resolve))
+    child.kill("SIGKILL")
+    await exited
+    await waitUntil(
+      () => [workerSession, networkPid, descendantPid].every(pid => !processExists(pid)),
+      "SIGKILL of the producer left a worker or network descendant alive")
+    assert.equal(existsSync(join(runtime, ownDirectory[0])), true,
+      "no trap runs on SIGKILL, so the directory is left for the next check")
+
+    const result = runProducer(environment)
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(readdirSync(runtime).sort(), [
+      "omarchy-plugin-manager-updates.999999.other.0",
+      "omarchy-plugin-manager-updates.999999.unknown.0123abcd.0",
+      liveOther.slice(runtime.length + 1)
+    ].sort(), "only the dead producer's directories are swept")
+  } finally {
+    if (child && child.pid && processExists(child.pid)) child.kill("SIGKILL")
+    if (workerSession > 0)
+      spawnSync("/usr/bin/pkill", ["-KILL", "-s", String(workerSession)])
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test("update producer owns cleanup before creation across signals, collisions, and root fallback", () => {
   const root = mkdtempSync(join(tmpdir(), "plugin-update-lifecycle-test-"))
   const home = join(root, "home"), runtime = join(root, "runtime"), invalid = join(root, "invalid")

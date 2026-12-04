@@ -1932,13 +1932,43 @@ Item {
     // append boundary, defer the exit until the new trusted session is stored.
     + "launch_worker() { pending_signal=0; "
     + "  trap 'pending_signal=129' HUP; trap 'pending_signal=130' INT; trap 'pending_signal=143' TERM; "
-    + "  /usr/bin/setsid /usr/bin/bash -c 'set -u; update_worker \"$1\" \"$2\"' worker \"$1\" \"$2\" & "
+    // setpriv arms a kernel parent-death signal before the worker shell starts,
+    // so the worker learns of this producer's death even by SIGKILL, which no
+    // trap here can observe.
+    + "  /usr/bin/setsid /usr/bin/setpriv --pdeathsig TERM "
+    + "    /usr/bin/bash -c 'set -u; worker_main \"$1\" \"$2\" \"$3\"' worker \"$1\" \"$2\" \"$$\" & "
     + "  worker_sessions+=(\"$!\"); arm_signal_traps; "
     + "  if [ \"$pending_signal\" -ne 0 ]; then signal_exit \"$pending_signal\"; fi; }; "
     + "trap 'cleanup' EXIT; arm_signal_traps; "
+    // /proc/PID/stat field 3 (state) starts after the last ')', since the
+    // command name may itself contain one: index 1 is the parent PID and
+    // index 19 the start time in clock ticks since boot.
+    + "proc_stat_field() { local stat rest; local -a fields; "
+    + "  IFS= read -r stat 2>/dev/null < \"/proc/$1/stat\" || return 1; "
+    + "  rest=${stat##*) }; read -r -a fields <<< \"$rest\"; printf '%s' \"${fields[$2]:-}\"; }; "
     + "umask 077; owner_token=; IFS= read -r owner_token < /proc/sys/kernel/random/uuid 2>/dev/null || owner_token=; "
     + "case \"$owner_token\" in ''|*[!0-9a-f-]*) owner_token=\"${RANDOM}${RANDOM}${RANDOM}${RANDOM}\" ;; esac; "
-    + "owner_prefix=\"omarchy-plugin-manager-updates.$$.$owner_token\"; "
+    + "owner_start=$(proc_stat_field \"$$\" 19) || owner_start=; "
+    // An unreadable start time is named "unknown", which the sweep pattern
+    // never matches: no later check can mistake this live directory for a
+    // dead producer's, at the cost of leaving it behind if this check is killed.
+    + "case \"$owner_start\" in ''|*[!0-9]*) owner_start=unknown ;; esac; "
+    + "owner_prefix=\"omarchy-plugin-manager-updates.$$.$owner_start.$owner_token\"; "
+    // A producer killed by SIGKILL cannot run its EXIT trap. Its directory
+    // names its PID and that process's start time, so a later check removes
+    // it only once that exact process is gone: a reused PID has another start
+    // time, and a live concurrent check keeps its directory.
+    + "sweep_stale_tmpdirs() { [ \"$owner_start\" != unknown ] || return 0; "
+    + "  local stale stale_name stale_pid stale_owner_start stale_start stale_pattern; "
+    + "  stale_pattern='^omarchy-plugin-manager-updates[.]([0-9]+)[.]([0-9]+)[.][0-9a-f-]+[.][0-9]+$'; "
+    + "  for stale in \"$temp_root\"/omarchy-plugin-manager-updates.*; do "
+    + "    stale_name=${stale##*/}; [[ $stale_name =~ $stale_pattern ]] || continue; "
+    + "    stale_pid=${BASH_REMATCH[1]}; stale_owner_start=${BASH_REMATCH[2]}; "
+    + "    [ -d \"$stale\" ] && [ ! -L \"$stale\" ] && [ -O \"$stale\" ] || continue; "
+    + "    stale_start=$(proc_stat_field \"$stale_pid\" 19) || stale_start=; "
+    + "    [ \"$stale_start\" = \"$stale_owner_start\" ] && continue; "
+    + "    rm -rf -- \"$stale\" 2>/dev/null || :; "
+    + "  done; }; "
     + "make_tmpdir() { temp_root=\"$1\"; attempt=0; "
     + "  while [ \"$attempt\" -lt 8 ]; do tmpdir=\"$temp_root/$owner_prefix.$attempt\"; "
     + "    if mkdir -m 700 -- \"$tmpdir\" 2>/dev/null; then return 0; fi; "
@@ -1952,6 +1982,16 @@ Item {
     + "   && make_tmpdir \"$xdg_root\"; then :; "
     + "elif [ -d /tmp ] && [ -w /tmp ] && [ -x /tmp ] && make_tmpdir /tmp; then :; "
     + "else exit 1; fi; "
+    + "sweep_stale_tmpdirs; "
+    // A parent PID other than the producer means it died before setpriv armed
+    // the signal. The body runs in the background because Bash defers a trap
+    // until a foreground command returns, while wait returns at once; the
+    // trap then kills the whole session, including a blocked git or curl.
+    // worker_main runs in the worker's own shell, so its $$ is the worker,
+    // which leads its session; $3 is the producer's $$ from launch_worker.
+    + "worker_main() { trap '/usr/bin/pkill -KILL -s \"$$\" 2>/dev/null; exit 143' HUP INT TERM; "
+    + "  [ \"$(proc_stat_field \"$$\" 1)\" = \"$3\" ] || exit 1; "
+    + "  update_worker \"$1\" \"$2\" & wait \"$!\"; }; "
     + "update_worker() { path=\"$1\"; outfile=\"$2\"; "
     + "  branch=$(git -C \"$path\" rev-parse --abbrev-ref HEAD 2>/dev/null); "
     + "  local_sha=$(git -C \"$path\" rev-parse HEAD 2>/dev/null); "
@@ -1977,7 +2017,7 @@ Item {
     + "    --arg localVersion \"$local_version\" --arg remoteVersion \"$remote_version\" "
     + "    '{path: $path, localSha: $localSha, remoteSha: $remoteSha, localVersion: $localVersion, remoteVersion: $remoteVersion}' "
     + "    > \"$outfile.tmp\" && mv -- \"$outfile.tmp\" \"$outfile.json\"; "
-    + "}; export -f update_worker; "
+    + "}; export -f proc_stat_field worker_main update_worker; "
     + "index=0; "
     + "for dir in \"$HOME\"/.config/omarchy/plugins/*/; do "
     + "  [ -d \"$dir/.git\" ] || continue; "
