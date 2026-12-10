@@ -7,10 +7,13 @@ Branch `fix/refused-snapshot-cleanup`. Limits themselves are unchanged (D1).
 - S2: "the refused transactions keep the whole fetched snapshot: each of my two attempts left a ~105 MiB `checkout/` in `plugin-manager-updates/txn-*`. Only partial `tmp_*` packs are cleaned up now, not completed ones." A transaction refused before `prepared.json` exists deletes its staged `checkout/` and `history/`; `request.json` and `refused.json` stay. A refused update then reports `"backup": ""`. A refusal after vetting (prepared) keeps its staged checkout as before.
 
 ## Tasks
-- T1 (S1) readable snapshot-limit refusal in `tree()`, README, tests. Route: inline. Commit: pending.
-- T2 (S2) drop the unvetted stage of a refused transaction, README, tests. Route: inline. Risk: item 1 (deletes files under the user's config). Commit: pending.
+- T1 (S1) readable snapshot-limit refusal in `tree()`, README, tests. Route: inline. Commit: fa816bf.
+- T2 (S2) drop the unvetted stage of a refused transaction, README, tests. Route: inline. Risk: item 1 (deletes files under the user's config). Commit: this commit (see git log).
 
 ## Log
 - L1 (user, 2026-12-10): "fix the follow ups"
 - L2: the follow-ups, quoted from ericsandu on #27 (2026-12-10 15:20 UTC): "The transaction is now refused with `Snapshot exceeds limits` by the tree check in `tree()`, and the plugin exceeds all three limits ... If these limits are intentional, the refusal could name which one was hit and the actual numbers, since `Snapshot exceeds limits` doesn't say what to change. Also, the refused transactions keep the whole fetched snapshot: each of my two attempts left a ~105 MiB `checkout/` in `plugin-manager-updates/txn-*`. Only partial `tmp_*` packs are cleaned up now, not completed ones."
 - L3 D1: the limits stay (8 MiB per file, 16 MiB total, fewer than 1000 files): raising them is a security decision the user did not make; S1 asks only for a readable refusal. Scope of S2: only unvetted staging is deleted, because a refusal after `prepared.json` (the install race) keeps its checkout by documented design and tests.
+- L4 T1: RED observed, 4 new refusal tests failing on the bare `Snapshot exceeds limits`; the at-limit test (999 files, 16 MiB total, one exactly 8 MiB file installs) passed before and after. GREEN; pinned_update + update_data 191/191. Committed fa816bf.
+- L5 T2: RED observed, 8 failures (checkout/history still present, refused update named a backup path); the install-race test (refused after vetting keeps checkout) passed throughout. GREEN on the focused set (11). The new anchor test fails with FileNotFoundError when `check_anchors()` is removed from `drop_unvetted_stage`, so it guards the identity recheck.
+- L6 T2 full checks: pinned_update + update_data 192/192, Node 473/473.

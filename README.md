@@ -676,8 +676,14 @@ Inspect `request.json`, `prepared.json` (directory device/inode identities),
 `published.json` and `result.json` to distinguish staging from publication.
 A crash between publication and journaling requires checking those identities
 and both HEADs; do not assume the backup name alone proves which tree it
-contains. An unpublished install leaves its staged `checkout/` in the
-transaction beside `refused.json`; nothing outside that directory changed.
+contains. A transaction refused before it was vetted (no `prepared.json`)
+keeps only its journals: its unvetted staged `checkout/` and `history/` are
+deleted with the refusal, after `refused.json` is written and only when every
+directory still is the one the transaction created, so a refused download never
+stays behind. A refused update then reports an empty `backup`. An install
+refused after vetting (its name was taken at publication) leaves its staged
+`checkout/` beside `refused.json`. Either way nothing outside that directory
+changed.
 There is no automatic recovery or rollback that could overwrite later edits.
 The advisory lock serializes helper requests, not arbitrary same-user writers;
 final rechecks do not make concurrent external edits race-free.

@@ -1525,6 +1525,10 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(json.loads(records[0].read_text()), {"reason": updater.reason})
         self.assertEqual(oct(records[0].stat().st_mode & 0o777), "0o600")
         self.assertEqual((self.plugin / "Main.qml").read_text(), "base")
+        # Refused before vetting: the download goes, the journals stay.
+        self.assertEqual(updater.backup, "")
+        self.assertEqual(sorted(p.name for p in records[0].parent.iterdir()),
+                         ["index-before", "refused.json", "request.json"])
         # Non-Refused failures expose only the exception class, never its text.
         self.assertEqual(u.reason_text(RuntimeError("/home/secret/path")), "Internal error: RuntimeError")
         self.assertEqual(u.reason_text(u.Refused("bad\x00\x1b\u00e9text" + "x" * 300)), "badtext" + "x" * 193)
@@ -1548,6 +1552,8 @@ class TransactionTests(unittest.TestCase):
             result = json.loads(pipe.read())
         self.assertEqual(result["status"], "unchanged; update refused")
         self.assertEqual(result["reason"], "Dirty or untracked files present")
+        # Refused before vetting: the staged checkout is gone, so nothing is named.
+        self.assertEqual(result["backup"], "")
 
     def test_unsupported_exchange_is_unchanged(self):
         with patch.object(u, "EXCHANGE", None), self.assertRaises(u.Refused):
@@ -1678,8 +1684,8 @@ class TransactionTests(unittest.TestCase):
             self.updater().execute(dict(self.request, verifiedCommit=target))
         [tx] = (self.home / ".config/omarchy/plugin-manager-updates").glob("txn-*")
         self.assertEqual(json.loads((tx / "refused.json").read_text()), {"reason": reason})
-        for repo in ("checkout", "history"):
-            self.assertEqual(list((tx / repo / ".git/objects/pack").glob("tmp_*")), [], repo)
+        # Both repositories, partial packs and all, go with the refusal.
+        self.assertEqual(sorted(p.name for p in tx.iterdir()), ["refused.json", "request.json"])
         self.assertEqual((self.plugin / "Main.qml").read_text(), "base")
 
     def test_an_installed_commit_outside_the_window_refuses_without_lazy_fetching(self):
@@ -1736,8 +1742,8 @@ class TransactionTests(unittest.TestCase):
         # When index-pack's write fails at the limit (EFBIG, SIGXFSZ being
         # ignored), Git reports only "invalid index-pack output". The partial
         # pack, stopped exactly at the limit, is the evidence; nothing reads
-        # it again, and refused history is never cleaned up, so it must not
-        # stay behind.
+        # it again, and refused history is never cleaned up, so the unvetted
+        # download must not stay behind.
         (self.new_remote / "preview.png").write_bytes(os.urandom(3 * 1024 * 1024))
         target = self.new_commit("large preview")
         self.catalog["plugins"][1]["verificationCommit"] = target
@@ -1747,7 +1753,7 @@ class TransactionTests(unittest.TestCase):
             self.updater().execute(dict(self.install, verifiedCommit=target))
         [tx] = (self.home / ".config/omarchy/plugin-manager-updates").glob("txn-*")
         self.assertEqual(json.loads((tx / "refused.json").read_text()), {"reason": reason})
-        self.assertEqual(list((tx / "checkout/.git/objects/pack").iterdir()), [])
+        self.assertEqual(sorted(p.name for p in tx.iterdir()), ["refused.json", "request.json"])
         self.assertFalse(self.new_plugin.exists())
 
     def install_snapshot(self, small, large=()):
@@ -1769,7 +1775,26 @@ class TransactionTests(unittest.TestCase):
             self.install_snapshot(small, large)
         [tx] = (self.home / ".config/omarchy/plugin-manager-updates").glob("txn-*")
         self.assertEqual(json.loads((tx / "refused.json").read_text()), {"reason": reason})
+        # The fetched snapshot was never vetted: it goes, the journals stay.
+        self.assertEqual(sorted(p.name for p in tx.iterdir()), ["refused.json", "request.json"])
         self.assertFalse(self.new_plugin.exists())
+
+    def test_a_refusal_deletes_nothing_once_the_staged_directory_was_replaced(self):
+        # Only the directories this transaction created are removed: a checkout
+        # swapped for another directory fails the anchor check and stays.
+        def swap_then_refuse(updater, stage, sha):
+            [tx] = (self.home / ".config/omarchy/plugin-manager-updates").glob("txn-*")
+            (tx / "checkout").rename(tx / "moved")
+            (tx / "checkout").mkdir(mode=0o700)
+            (tx / "checkout/sentinel").write_text("keep")
+            raise u.Refused("Snapshot exceeds limits")
+        with patch.object(u.Updater, "tree", autospec=True, side_effect=swap_then_refuse), \
+                self.assertRaisesRegex(u.Refused, r"\ASnapshot exceeds limits\Z"):
+            self.updater().execute(self.install)
+        [tx] = (self.home / ".config/omarchy/plugin-manager-updates").glob("txn-*")
+        self.assertEqual((tx / "checkout/sentinel").read_text(), "keep")
+        self.assertTrue((tx / "moved/.git").is_dir())
+        self.assertEqual(json.loads((tx / "refused.json").read_text()), {"reason": "Snapshot exceeds limits"})
 
     def test_a_snapshot_over_the_file_count_names_the_count_and_the_limit(self):
         # manifest.json and BarWidget.qml make 1000 files: one over the limit.
@@ -1899,7 +1924,8 @@ class TransactionTests(unittest.TestCase):
         state = self.home / ".config/omarchy/plugin-manager-updates"
         transactions = list(state.glob("txn-*"))
         self.assertEqual(len(transactions), 1)
-        # The staged checkout stays in the unpublished transaction, journaled.
+        # Refused after vetting: the staged checkout stays in the unpublished
+        # transaction, journaled.
         self.assertTrue((transactions[0] / "checkout/manifest.json").exists())
         self.assertFalse((transactions[0] / "published.json").exists())
         self.assertIn("refused", json.loads((transactions[0] / "refused.json").read_text())["reason"].lower())

@@ -52,6 +52,7 @@ import re
 import resource
 import secrets
 import selectors
+import shutil
 import signal
 import stat
 import subprocess
@@ -1579,7 +1580,8 @@ class Updater:
         SIGXFSZ being ignored), the partial pack stays in place and Git
         reports only "invalid index-pack output"; a pack that stopped at
         MAX_DISK is the evidence, so the refusal names the limit. Refused
-        transactions are never cleaned up, so the partial files go now.
+        transactions are never cleaned up, so the partial files go now (the
+        rest of the unvetted repositories go with the refusal itself).
         """
         try:
             self.fetch(stage, sha, shape)
@@ -1978,6 +1980,34 @@ class Updater:
                 create_file(self.tx, "refused.json", json.dumps({"reason": self.reason}).encode())
             except Exception:
                 pass
+            self.drop_unvetted_stage()
+
+    def drop_unvetted_stage(self):
+        """Delete the repositories of a transaction refused before it was vetted.
+
+        Refused history is never cleaned up, so a download kept here would
+        stay for good. Before prepared.json the staged checkout and the
+        ancestry proof are unvetted downloads nothing outside this directory
+        ever saw: the original plugin is untouched and nothing was published.
+        The journals stay. After prepared.json the staged checkout is the
+        vetted evidence of the refused publication, so it stays as before.
+        Best effort, after refused.json is written: a failure keeps files,
+        never masks the refusal. Every anchor is rechecked first, so only
+        the directories this transaction created are removed.
+        """
+        try:
+            if self.published or not self.absent(self.tx, "prepared.json"):
+                return
+            self.check_anchors()
+            for name in ("checkout", HISTORY):
+                if not self.absent(self.tx, name):
+                    # The fd-based rmtree never follows a symlink.
+                    shutil.rmtree(name, dir_fd=self.tx)
+            os.fsync(self.tx)
+            # The staged checkout a refused update would name is gone.
+            self.backup = ""
+        except Exception:
+            pass
 
     def prepare_update(self, request, update_lock=None):
         """Vet a normalized update request up to the exchange.
@@ -2070,13 +2100,7 @@ class Updater:
             except Exception as error:
                 if self.published:
                     return {"status": "installed; finalization failed"}
-                self.reason = reason_text(error)
-                if self.tx is not None:
-                    # Best effort: the journal must never mask the refusal itself.
-                    try:
-                        create_file(self.tx, "refused.json", json.dumps({"reason": self.reason}).encode())
-                    except Exception:
-                        pass
+                self.record_refusal(error)
                 raise
             finally:
                 self.close()
