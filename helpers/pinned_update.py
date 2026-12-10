@@ -45,6 +45,7 @@ import ctypes
 import fcntl
 import hashlib
 import json
+import math
 import os
 import pwd
 import re
@@ -92,6 +93,8 @@ PROJECTED_KEYS = ("id", "name", "description", "author", "version", "category", 
                   "initials", "license", "previewThumbnail", "listingValidatedBranch",
                   "verificationCommit")
 MAX_TREE = 16 * 1024 * 1024
+MAX_TREE_FILE = 8 * 1024 * 1024
+MAX_TREE_ENTRIES = 999
 MAX_DISK = 128 * 1024 * 1024
 # A snapshot fetch carries one commit's files; the ancestry proof carries the
 # last 256 commits without trees or blobs. Neither grows with how often a
@@ -157,6 +160,24 @@ def full_sha(value):
 
 def size_limit_reason():
     return "Repository exceeds the %d MiB file size limit" % (MAX_DISK // (1024 * 1024))
+
+
+def mib(size):
+    """Bytes as MiB rounded up to 0.1, so a size just over a limit never reads as equal to it."""
+    return "%g" % (math.ceil(size * 10 / (1024 * 1024)) / 10)
+
+
+def snapshot_limit_reason(count, total, oversized, largest):
+    """Every snapshot limit exceeded, with the actual numbers; None when none is."""
+    parts = []
+    if count > MAX_TREE_ENTRIES:
+        parts.append("%d files (limit %d)" % (count, MAX_TREE_ENTRIES))
+    if total > MAX_TREE:
+        parts.append("%s MiB in total (limit %s MiB)" % (mib(total), mib(MAX_TREE)))
+    if oversized:
+        parts.append("%d file%s over the %s MiB file limit (largest %s MiB)"
+                     % (oversized, "" if oversized == 1 else "s", mib(MAX_TREE_FILE), mib(largest)))
+    return "Snapshot exceeds limits: " + ", ".join(parts) if parts else None
 
 
 def repository(value):
@@ -1594,7 +1615,7 @@ class Updater:
 
     def tree(self, stage, sha):
         data = self.git(stage, "ls-tree", "-r", "-z", "-l", sha)
-        tree, total = {}, 0
+        tree, total, oversized, largest = {}, 0, 0, 0
         for record in data.split(b"\0"):
             if not record:
                 continue
@@ -1605,9 +1626,15 @@ class Updater:
             require(len(path) <= 1024 and len(path.split("/")) <= 20
                     and all(p not in ("", ".", "..", ".git") for p in path.split("/"))
                     and not re.search(r"[\x00-\x1f\x7f]", path), "Unsafe tree path")
+            # Counted to the end rather than refused at the first excess, so the
+            # refusal names every limit with its actual number. The listing is
+            # already in memory, bounded by the git output cap.
             total += int(size)
-            require(int(size) <= 8 * 1024 * 1024 and total <= MAX_TREE and len(tree) < 1000, "Snapshot exceeds limits")
+            largest = max(largest, int(size))
+            oversized += int(size) > MAX_TREE_FILE
             tree[path] = (mode.decode(), digest.decode())
+        reason = snapshot_limit_reason(len(tree), total, oversized, largest)
+        require(reason is None, reason)
         return tree
 
     def check_clean(self, stage, base_tree, request, index_name):

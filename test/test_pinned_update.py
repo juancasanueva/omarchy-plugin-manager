@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -21,6 +22,7 @@ SPEC.loader.exec_module(u)
 REPO = "https://github.com/acme/plugin"
 NEW_REPO = "https://github.com/acme/newplugin"
 NEW_ID = "acme.newplugin"
+MIB = 1024 * 1024
 
 
 class BulkFixtureUpdater:
@@ -1747,6 +1749,57 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(json.loads((tx / "refused.json").read_text()), {"reason": reason})
         self.assertEqual(list((tx / "checkout/.git/objects/pack").iterdir()), [])
         self.assertFalse(self.new_plugin.exists())
+
+    def install_snapshot(self, small, large=()):
+        """Commit `small` one-byte files and `large` files of the given sizes
+        to the install fixture, and install that commit."""
+        assets = self.new_remote / "assets"
+        assets.mkdir()
+        for index in range(small):
+            (assets / f"{index}.txt").write_text("x")
+        for index, size in enumerate(large):
+            with open(assets / f"wallpaper-{index}.png", "wb") as file:
+                file.truncate(size)
+        target = self.new_commit("assets")
+        self.catalog["plugins"][1]["verificationCommit"] = target
+        return self.updater().execute(dict(self.install, verifiedCommit=target))
+
+    def assert_snapshot_refused(self, reason, small, large=()):
+        with self.assertRaisesRegex(u.Refused, r"\A" + re.escape(reason) + r"\Z"):
+            self.install_snapshot(small, large)
+        [tx] = (self.home / ".config/omarchy/plugin-manager-updates").glob("txn-*")
+        self.assertEqual(json.loads((tx / "refused.json").read_text()), {"reason": reason})
+        self.assertFalse(self.new_plugin.exists())
+
+    def test_a_snapshot_over_the_file_count_names_the_count_and_the_limit(self):
+        # manifest.json and BarWidget.qml make 1000 files: one over the limit.
+        self.assert_snapshot_refused("Snapshot exceeds limits: 1000 files (limit 999)", 998)
+
+    def test_a_snapshot_with_a_file_over_the_file_limit_names_its_size(self):
+        self.assert_snapshot_refused(
+            "Snapshot exceeds limits: 1 file over the 8 MiB file limit (largest 9 MiB)",
+            0, [9 * MIB])
+
+    def test_a_snapshot_over_the_total_limit_names_its_total(self):
+        # The fixture's own files add a few bytes: sizes round up to 0.1 MiB.
+        self.assert_snapshot_refused(
+            "Snapshot exceeds limits: 21.1 MiB in total (limit 16 MiB)", 0, [7 * MIB] * 3)
+
+    def test_a_snapshot_over_every_limit_names_each_one(self):
+        reason = ("Snapshot exceeds limits: 1001 files (limit 999), 18.1 MiB in total"
+                  " (limit 16 MiB), 2 files over the 8 MiB file limit (largest 9 MiB)")
+        self.assertLessEqual(len(reason), 200)
+        self.assert_snapshot_refused(reason, 997, [9 * MIB, 9 * MIB])
+
+    def test_a_snapshot_at_every_limit_still_installs(self):
+        # Exactly 999 files and 16 MiB in total, one file of exactly 8 MiB.
+        # manifest.json and BarWidget.qml (which holds the commit text
+        # "assets") are the fixture's own two files.
+        small = 999 - 2 - 2
+        fixture = len((self.new_remote / "manifest.json").read_bytes()) + len("assets")
+        result = self.install_snapshot(small, [8 * MIB, 8 * MIB - small - fixture])
+        self.assertEqual(result, {"status": "installed"})
+        self.assertTrue((self.new_plugin / "assets/wallpaper-0.png").exists())
 
     def test_install_without_a_section_still_enables_without_placement(self):
         # A service, an overlay or a whole-bar plugin takes no place in the

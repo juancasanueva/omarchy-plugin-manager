@@ -1,0 +1,16 @@
+# Refused snapshots: readable limit refusal and no retained download (issue #27 follow-ups)
+Follow-ups the reporter raised on #27 after v1.11.7. `tree()` refuses with a bare `Snapshot exceeds limits`, and a transaction refused before vetting keeps its whole fetched `checkout/` (~105 MiB each attempt).
+Branch `fix/refused-snapshot-cleanup`. Limits themselves are unchanged (D1).
+
+## Specs
+- S1: "If these limits are intentional, the refusal could name which one was hit and the actual numbers, since `Snapshot exceeds limits` doesn't say what to change." The refusal names every exceeded limit (file count, total size, per-file size) with the actual value and the limit, within the 200-character reason cap, printable ASCII.
+- S2: "the refused transactions keep the whole fetched snapshot: each of my two attempts left a ~105 MiB `checkout/` in `plugin-manager-updates/txn-*`. Only partial `tmp_*` packs are cleaned up now, not completed ones." A transaction refused before `prepared.json` exists deletes its staged `checkout/` and `history/`; `request.json` and `refused.json` stay. A refused update then reports `"backup": ""`. A refusal after vetting (prepared) keeps its staged checkout as before.
+
+## Tasks
+- T1 (S1) readable snapshot-limit refusal in `tree()`, README, tests. Route: inline. Commit: pending.
+- T2 (S2) drop the unvetted stage of a refused transaction, README, tests. Route: inline. Risk: item 1 (deletes files under the user's config). Commit: pending.
+
+## Log
+- L1 (user, 2026-12-10): "fix the follow ups"
+- L2: the follow-ups, quoted from ericsandu on #27 (2026-12-10 15:20 UTC): "The transaction is now refused with `Snapshot exceeds limits` by the tree check in `tree()`, and the plugin exceeds all three limits ... If these limits are intentional, the refusal could name which one was hit and the actual numbers, since `Snapshot exceeds limits` doesn't say what to change. Also, the refused transactions keep the whole fetched snapshot: each of my two attempts left a ~105 MiB `checkout/` in `plugin-manager-updates/txn-*`. Only partial `tmp_*` packs are cleaned up now, not completed ones."
+- L3 D1: the limits stay (8 MiB per file, 16 MiB total, fewer than 1000 files): raising them is a security decision the user did not make; S1 asks only for a readable refusal. Scope of S2: only unvetted staging is deleted, because a refusal after `prepared.json` (the install race) keeps its checkout by documented design and tests.
