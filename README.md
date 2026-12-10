@@ -470,16 +470,24 @@ switched on reads as one that did not install.
 | Ordinary SHA-1 checkout with one origin and standard core/branch configuration | Includes, other config sections, external object stores/worktrees, symlinks and hardlinks are refused; local Git config is never executed |
 | Clean tracked files and index | Dirty, staged and untracked files and special index flags are refused; never stash, reset or delete user changes. Files the plugin's own `.gitignore` ignores (a helper it built, say) are carried into the update when the target commit still ignores them and does not track them; otherwise the update refuses |
 | Fast-forward proven within 256 fetched history levels | Divergence, downgrade, missing ancestry, or unavailable target refuses |
-| Bounded work | 120-second transaction; 64 MiB raw authorization catalog; 16 MiB projected catalog/cache; 1,000 source files, depth 20, 16 MiB source tree; 128 MiB inspected checkout limit, which also bounds each file Git writes (the fetched pack included) |
+| Bounded work | 120-second transaction; 64 MiB raw authorization catalog; 16 MiB projected catalog/cache; 1,000 source files, depth 20, 16 MiB source tree; 128 MiB inspected checkout limit, which also bounds each file Git writes (the fetched pack included). A fetch that reaches it refuses as `Repository exceeds the 128 MiB file size limit`, leaves no partial pack behind and is not recorded as a crash (Git's writes fail instead of dying of SIGXFSZ) |
 | Same filesystem with atomic exchange support | Refuse rather than use two renames |
 | Install target name unused, and its id unknown to the host catalog | Refuse rather than overwrite, merge into, or shadow an existing plugin |
 
 Whatever the helper publishes — an installed plugin or a replacement — retains
 a fresh `.git`, canonical origin and detached HEAD. It is a shallow clone
-(depth 256) with no tracking branch, so the host's own `omarchy plugin update
+(depth 1) with no tracking branch, so the host's own `omarchy plugin update
 <id>` does not work for that checkout: later updates for it go through this
 panel's pinned update only. To return to the host flow, remove the plugin and
 add it with the host command.
+Fetches never carry a plugin's history, so a plugin whose images or other
+files changed many times installs as easily as a new one (issue #27). An
+install fetches the one commit it publishes. An update proves the fast-forward
+in a separate `history/` repository inside the transaction, fetched as the
+target's last 256 commits without trees or blobs, and is never published; the
+staged checkout fetches the installed commit and the target, one snapshot
+each. Git runs with lazy fetching and automatic maintenance off, so no
+command fetches more than it names and no detached repack outlives it.
 Ignored files are copied into the new checkout byte for byte, keeping their
 executable bit, and are checked again just before the exchange: one that
 changes or appears mid-update refuses it. The originals stay in the backup.
@@ -607,7 +615,7 @@ existing-only; only the command opts into missing-active-root creation.
 
 | Boundary | Internal contract |
 |---|---|
-| Eligibility | Rechecked `request`, `prepared`, `published` and `result` journals must prove exact success. Only those four journal files, optional `index-before` / `index-final` files and an update's `checkout` directory are accepted at the top level. |
+| Eligibility | Rechecked `request`, `prepared`, `published` and `result` journals must prove exact success. Only those four journal files, optional `index-before` / `index-final` files and an update's `checkout` and `history` directories are accepted at the top level. |
 | Preflight | Two bounded full-tree passes before mutation. Owned, safe-mode real directories and singly linked regular files only; no symlinks, specials or mount crossings. Linux's bounded `/proc/self/fdinfo` mount IDs also reject same-device bind mounts; unavailable checks fail closed. |
 | Tree ceilings | 128 MiB per file and in total, 4,096 entries and directory depth 20 relative to the transaction. Descriptor use is depth-bounded, not entry-count-bounded; account paths over 32 components are refused. |
 | Shared budget | By default: 200,000 work units, 32,768 visited entries, 4 MiB charged name/record metadata and 512 MiB inspected file sizes across all passes/candidates. A 15-second cooperative deadline and worker cancellation checks apply; these cannot interrupt a blocked kernel I/O call. |

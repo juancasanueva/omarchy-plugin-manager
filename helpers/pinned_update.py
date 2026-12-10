@@ -93,6 +93,12 @@ PROJECTED_KEYS = ("id", "name", "description", "author", "version", "category", 
                   "verificationCommit")
 MAX_TREE = 16 * 1024 * 1024
 MAX_DISK = 128 * 1024 * 1024
+# A snapshot fetch carries one commit's files; the ancestry proof carries the
+# last 256 commits without trees or blobs. Neither grows with how often a
+# plugin's files changed, which is what outgrew MAX_DISK (issue #27).
+SNAPSHOT_FETCH = ("--depth=1",)
+HISTORY_FETCH = ("--filter=tree:0", "--depth=256")
+HISTORY = "history"
 TRANSACTION_LIMIT = 32
 TRANSACTION_LIMIT_MIN = 8
 TRANSACTION_LIMIT_MAX = 128
@@ -143,6 +149,10 @@ def reason_text(error):
 def require(condition, message):
     if not condition:
         raise Refused(message)
+
+
+def size_limit_reason():
+    return "Repository exceeds the %d MiB file size limit" % (MAX_DISK // (1024 * 1024))
 
 
 def repository(value):
@@ -687,13 +697,14 @@ def remove_completed(lock, parent, name, budget):
                     require(counts[0] <= 4096, "Too many cleanup entries")
                     require(len(os.fsencode(entry.name)) <= 255, "Cleanup name too long")
                     if depth == 0:
-                        require(entry.name in (*CLEANUP_JOURNALS, "index-before", "index-final", "checkout"),
-                                "Unknown transaction content")
+                        require(entry.name in (*CLEANUP_JOURNALS, "index-before", "index-final",
+                                               "checkout", HISTORY), "Unknown transaction content")
                     child, signature = opened(fd, entry.name)
                     try:
                         directory = stat.S_ISDIR(signature[2])
                         if depth == 0:
-                            require(directory == (entry.name == "checkout"), "Unknown transaction layout")
+                            require(directory == (entry.name in ("checkout", HISTORY)),
+                                    "Unknown transaction layout")
                         if directory:
                             children = scan(child, depth + 1)
                         else:
@@ -930,7 +941,10 @@ class Updater:
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/usr/bin/false",
             "GIT_NO_REPLACE_OBJECTS": "1", "GIT_ATTR_NOSYSTEM": "1",
-            "GIT_OPTIONAL_LOCKS": "0", "GIT_ALLOW_PROTOCOL": "https"}
+            "GIT_OPTIONAL_LOCKS": "0", "GIT_ALLOW_PROTOCOL": "https",
+            # The ancestry proof is a filtered clone: no command may quietly
+            # fetch what its filter left out.
+            "GIT_NO_LAZY_FETCH": "1"}
 
     def hold(self, fd):
         self.fds.append(fd)
@@ -944,11 +958,16 @@ class Updater:
         env = {**self.env, **(extra_env or {})}
 
         def limits():
-            # The fetched pack holds every revision of the depth-256 history,
-            # so it is held to the checkout's budget rather than a smaller
-            # per-file one: a plugin whose images changed a few times outgrows
-            # 32 MiB while its snapshot is well inside the tree limits.
+            # Each file Git writes, a fetched pack included, is held to the
+            # checkout's budget. Fetches carry one snapshot or commits alone,
+            # so a pack tracks the plugin's size, not its history's. A write
+            # past the limit raises SIGXFSZ, and dying of it reaches
+            # systemd-coredump whatever the core limit, which the desktop
+            # reports as a crash. Ignored (inherited across exec), the write
+            # fails with EFBIG and Git exits with an error instead.
             resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_DISK,) * 2)
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
             resource.setrlimit(resource.RLIMIT_AS, (768 * 1024 * 1024,) * 2)
             resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
         proc = subprocess.Popen(argv, cwd=None if cwd is None else f"/proc/self/fd/{cwd}",
@@ -1525,8 +1544,47 @@ class Updater:
         finally:
             os.close(meta)
 
-    def fetch(self, stage, sha):
-        self.git(stage, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--depth=256", "origin", sha)
+    def fetch(self, stage, sha, shape=SNAPSHOT_FETCH):
+        self.git(stage, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", *shape, "origin", sha)
+
+    def fetch_bounded(self, stage, sha, *shape):
+        """fetch, leaving nothing behind when it fails.
+
+        A limit that kills index-pack leaves its partial pack in place and
+        Git reports only "invalid index-pack output"; a pack that reached
+        MAX_DISK is the evidence, so the refusal names the limit. Refused
+        transactions are never cleaned up, so the partial files go now.
+        """
+        try:
+            self.fetch(stage, sha, *shape)
+        except Refused:
+            require(not self.drop_partial_packs(stage), size_limit_reason())
+            raise
+
+    @staticmethod
+    def drop_partial_packs(stage):
+        """Best effort; True when a dropped file had reached MAX_DISK."""
+        reached, opened = False, []
+        try:
+            current = stage
+            for name in (".git", "objects", "pack"):
+                current = os.open(name, DIR, dir_fd=current)
+                opened.append(current)
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    # One entry that cannot be read or removed costs only itself.
+                    try:
+                        if entry.name.startswith("tmp_") and entry.is_file(follow_symlinks=False):
+                            reached = reached or entry.stat(follow_symlinks=False).st_size >= MAX_DISK
+                            os.unlink(entry.name, dir_fd=current)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        finally:
+            for fd in reversed(opened):
+                os.close(fd)
+        return reached
 
     def tree(self, stage, sha):
         data = self.git(stage, "ls-tree", "-r", "-z", "-l", sha)
@@ -1743,19 +1801,44 @@ class Updater:
     def fetch_stage(self, stage, request):
         """Exactly the requested commit, proven to be what arrived."""
         require(SHA.fullmatch(request["target"] or ""), "Full SHA-1 required")
-        self.fetch(stage, request["target"])
+        self.fetch_bounded(stage, request["target"])
         fetched = self.git(stage, "rev-parse", "FETCH_HEAD^{commit}").decode().strip()
         require(fetched == request["target"], "Fetched object is not the requested commit")
         return fetched
 
     def stage_snapshot(self, request):
-        """Everything the update shapes do: open a transaction and fetch.
+        """Everything the update shapes do: open a transaction, prove the
+        installed commit is an ancestor of the target, and fetch both.
 
         Returns the staged checkout's descriptor and the commit that arrived,
-        ready for vet_stage to check out, validate and compare.
+        ready for vet_stage to check out, validate and compare. The installed
+        commit's snapshot is fetched first, so FETCH_HEAD names the target.
+        Both commits reach Git as positional arguments, so their shape is
+        checked before anything exists.
         """
+        require(all(type(request[key]) is str and SHA.fullmatch(request[key])
+                    for key in ("target", "expectedLocalHead")), "Full SHA-1 required")
         stage = self.open_stage(request)
+        self.prove_ancestry(request)
+        self.fetch_bounded(stage, request["expectedLocalHead"])
         return stage, self.fetch_stage(stage, request)
+
+    def prove_ancestry(self, request):
+        """Fast-forward, proven from commits alone.
+
+        A second repository in the transaction fetches the target's last 256
+        commits without trees or blobs, so the proof costs kilobytes however
+        often the plugin's files changed. It is never published: a filtered
+        clone carries configuration local_metadata refuses, so the checkout
+        it would become could never be updated again.
+        """
+        os.mkdir(HISTORY, 0o700, dir_fd=self.tx)
+        history = self.hold(checked_dir(self.tx, HISTORY, private=True))
+        self.anchors.append((self.tx, HISTORY, identity(history)))
+        self.git(history, "init", "--quiet", "--template=", "--object-format=sha1")
+        self.git(history, "config", "remote.origin.url", request["repository"])
+        self.fetch_bounded(history, request["target"], HISTORY_FETCH)
+        self.git(history, "merge-base", "--is-ancestor", request["expectedLocalHead"], request["target"])
 
     def ls_remote(self, stage, branch):
         return self.git(stage, "ls-remote", "--exit-code", "--", "origin", "refs/heads/" + branch)
@@ -1872,7 +1955,6 @@ class Updater:
                 authorize(self.catalog_bytes(), request)
             stage, fetched = self.stage_snapshot(request)
             self.backup = self.home + "/.config/omarchy/plugin-manager-updates/" + self.transaction + "/checkout"
-            self.git(stage, "merge-base", "--is-ancestor", request["expectedLocalHead"], fetched)
             require(fetched != request["expectedLocalHead"], "Already at the requested commit")
             base_tree = self.tree(stage, request["expectedLocalHead"])
             target_tree = self.tree(stage, fetched)

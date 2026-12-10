@@ -50,6 +50,9 @@ class TransactionTests(unittest.TestCase):
         self.git("init", "-q", str(self.remote))
         self.git("-C", str(self.remote), "config", "user.email", "fixture@example.invalid")
         self.git("-C", str(self.remote), "config", "user.name", "Fixture")
+        # GitHub serves filtered fetches; a local upload-pack does only when
+        # its own repository allows it (a -c on the fetch never reaches it).
+        self.git("-C", str(self.remote), "config", "uploadpack.allowFilter", "true")
         self.manifest = dict(schemaVersion=1, id="acme.plugin", name="Fixture",
                              version="1", kinds=["service"], entryPoints={"service": "Main.qml"})
         (self.remote / "manifest.json").write_text(json.dumps(self.manifest))
@@ -70,6 +73,7 @@ class TransactionTests(unittest.TestCase):
         self.git("init", "-q", str(self.new_remote))
         self.git("-C", str(self.new_remote), "config", "user.email", "fixture@example.invalid")
         self.git("-C", str(self.new_remote), "config", "user.name", "Fixture")
+        self.git("-C", str(self.new_remote), "config", "uploadpack.allowFilter", "true")
         self.new_manifest = dict(schemaVersion=1, id=NEW_ID, name="New Fixture", version="1",
                                  kinds=["bar-widget"], entryPoints={"barWidget": "BarWidget.qml"})
         (self.new_remote / "manifest.json").write_text(json.dumps(self.new_manifest))
@@ -96,11 +100,11 @@ class TransactionTests(unittest.TestCase):
             def catalog_bytes(self):
                 return json.dumps(outer.catalog).encode()
 
-            def fetch(self, stage, sha):
+            def fetch(self, stage, sha, shape=u.SNAPSHOT_FETCH):
                 # In-process transport injection only. The production fetch has
                 # no environment/argv escape hatch for repository endpoints.
                 source = outer.new_remote if sha in outer.new_commits else outer.remote
-                self.git(stage, "-c", "protocol.file.allow=always", "fetch", "--no-tags", "--depth=256",
+                self.git(stage, "-c", "protocol.file.allow=always", "fetch", "--no-tags", *shape,
                          "file://" + str(source), sha, extra_env={"GIT_ALLOW_PROTOCOL": "file"})
 
             def ls_remote(self, stage, branch):
@@ -353,8 +357,8 @@ class TransactionTests(unittest.TestCase):
         outer = self
 
         class RevokingUpdater(fixture):
-            def fetch(worker, stage, sha):
-                super().fetch(stage, sha)
+            def fetch(worker, stage, sha, *shape):
+                super().fetch(stage, sha, *shape)
                 if sha == outer.new_target:
                     outer.catalog["plugins"][0]["verificationStatus"] = "unverified"
 
@@ -1011,6 +1015,7 @@ class TransactionTests(unittest.TestCase):
                 "--write-out", "\n%{http_code}", "--", "https://plugins.omarchy.org/catalog.json"])
             self.assertTrue(options["start_new_session"])
             self.assertEqual(options["env"]["GIT_ALLOW_PROTOCOL"], "https")
+            self.assertEqual(options["env"]["GIT_NO_LAZY_FETCH"], "1")
             for status in (b"301", b"302", b"307", b"308", b"404"):
                 response = b'{"plugins":[]}\n' + status
                 with self.subTest(status=status), self.assertRaises(u.Refused):
@@ -1018,13 +1023,19 @@ class TransactionTests(unittest.TestCase):
             response = b""
             fd = os.open(self.plugin, u.DIR)
             try:
+                # The ancestry proof fetches commits only; every other fetch
+                # is one snapshot (issue #27).
+                updater.fetch(fd, self.target, u.HISTORY_FETCH)
+                self.assertEqual(calls[-1][0][calls[-1][0].index("fetch"):], ["fetch", "--quiet",
+                    "--no-tags", "--no-recurse-submodules", "--filter=tree:0", "--depth=256",
+                    "origin", self.target])
                 updater.fetch(fd, self.target)
             finally:
                 os.close(fd)
             argv, options = calls[-1]
             self.assertEqual(argv[0], "/usr/bin/git")
             self.assertEqual(argv[argv.index("fetch"):], ["fetch", "--quiet", "--no-tags",
-                "--no-recurse-submodules", "--depth=256", "origin", self.target])
+                "--no-recurse-submodules", "--depth=1", "origin", self.target])
             # Automatic maintenance detaches into its own session, outside the
             # killed process group and the limits, and repacks the stage while
             # it is being scanned.
@@ -1293,7 +1304,7 @@ class TransactionTests(unittest.TestCase):
                 updater.fetch = lambda *_: u.require(False, "fetch failure")
             elif phase == "wrong-object":
                 original = updater.fetch
-                updater.fetch = lambda stage, sha: original(stage, self.tip)
+                updater.fetch = lambda stage, sha, *shape: original(stage, self.tip, *shape)
             elif phase == "unavailable":
                 self.request["verifiedCommit"] = "1" * 40
                 self.catalog["plugins"][0]["verificationCommit"] = "1" * 40
@@ -1351,10 +1362,10 @@ class TransactionTests(unittest.TestCase):
         updater = self.updater()
         original = updater.fetch
 
-        def fetch(stage, sha):
+        def fetch(stage, sha, *shape):
             with self.assertRaisesRegex(u.Refused, "Another pinned update"):
                 self.updater().execute(self.request)
-            original(stage, sha)
+            original(stage, sha, *shape)
         updater.fetch = fetch
         self.assertEqual(updater.execute(self.request)["status"], "updated")
 
@@ -1589,12 +1600,14 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(calls[0][3], "Pinned plugin install")
         self.assertEqual(calls[0][4], NEW_ID + ": installed")
 
-    def test_history_whose_pack_outgrows_32_mib_installs_updates_and_cleans_up(self):
-        # A plugin whose preview changed a few times: every revision is in the
-        # depth-256 fetch, so the pack git writes is several times the
-        # snapshot, which still fits every tree limit. Random bytes keep zlib
-        # from shrinking it, and over 100 objects (fetch.unpackLimit) keep the
-        # fetch a pack rather than loose objects, as a real plugin's is.
+    def test_history_larger_than_the_file_limit_installs_updates_and_cleans_up(self):
+        # A plugin whose preview changed a few times: its revisions add up to
+        # more than the per-file limit lets one pack hold, while every
+        # snapshot fits the tree limits (issue #27). An install fetches one
+        # snapshot; an update proves ancestry from commits alone and fetches
+        # two snapshots, so no pack carries the history. Random bytes keep
+        # zlib from shrinking the revisions, and over 100 objects keep the
+        # fetches packs, as a real plugin's are.
         icons = self.new_remote / "icons"
         icons.mkdir()
         for n in range(100):
@@ -1606,21 +1619,81 @@ class TransactionTests(unittest.TestCase):
             self.catalog["plugins"][1]["verificationCommit"] = sha
             return sha
 
+        def update(head):
+            later = revise("preview " + head)
+            request = dict(schemaVersion=1, id=NEW_ID, repository=NEW_REPO,
+                           verifiedCommit=later, expectedLocalHead=head)
+            self.assertEqual(self.updater().execute(request)["status"], "updated")
+            self.assertEqual(self.git("-C", str(self.new_plugin), "rev-parse", "HEAD"), later)
+            return later
+
         for revision in range(5):
             target = revise(f"preview revision {revision}")
-        install = dict(self.install, verifiedCommit=target)
-        self.assertEqual(self.updater().execute(install), {"status": "installed"})
-        packs = list((self.new_plugin / ".git/objects/pack").glob("*.pack"))
-        self.assertGreater(max(p.stat().st_size for p in packs), 32 * 1024 * 1024)
-        # An update reads the installed .git, pack and all, and keeps it as
-        # the backup that cleanup later has to be able to remove.
-        later = revise("preview revision 5")
-        update = dict(schemaVersion=1, id=NEW_ID, repository=NEW_REPO,
-                      verifiedCommit=later, expectedLocalHead=target)
-        self.assertEqual(self.updater().execute(update)["status"], "updated")
-        self.assertEqual(self.git("-C", str(self.new_plugin), "rev-parse", "HEAD"), later)
-        result = u.cleanup_completed(self.updater())
-        self.assertEqual((result["status"], result["removed"], result["preserved"]), ("complete", 2, 0))
+        updates = self.home / ".config/omarchy/plugin-manager-updates"
+        # Above one checkout (worktree plus two snapshots, ~21 MiB) and below
+        # the five revisions' ~35 MiB.
+        with patch.object(u, "MAX_DISK", 26 * 1024 * 1024):
+            install = dict(self.install, verifiedCommit=target)
+            self.assertEqual(self.updater().execute(install), {"status": "installed"})
+            self.assertEqual(len((self.new_plugin / ".git/shallow").read_text().split()), 1)
+            later = update(target)
+            proofs = [tx / "history" for tx in updates.glob("txn-*") if (tx / "history").exists()]
+            self.assertEqual(len(proofs), 1)
+            self.assertEqual(self.git("-C", str(proofs[0]), "config", "remote.origin.url"), NEW_REPO)
+            self.assertLess(sum(f.stat().st_size for f in proofs[0].rglob("*") if f.is_file()),
+                            1024 * 1024)
+            # What an update publishes is an ordinary checkout again: a
+            # filtered clone would carry configuration the next update refuses.
+            update(later)
+            result = u.cleanup_completed(self.updater())
+        self.assertEqual((result["status"], result["removed"], result["preserved"]), ("complete", 3, 0))
+
+    def test_subprocesses_ignore_sigxfsz_and_dump_no_core(self):
+        # Dying of SIGXFSZ reaches systemd-coredump whatever the core limit
+        # (a piped core_pattern ignores it), and that record raises a desktop
+        # crash notification. Ignored, the write fails with EFBIG instead.
+        updater = self.updater()
+        self.assertEqual(updater.run(["/bin/sh", "-c", "ulimit -c"]), b"0\n")
+        status = updater.run(["/usr/bin/cat", "/proc/self/status"]).decode()
+        ignored = int(next(line for line in status.splitlines() if line.startswith("SigIgn:")).split()[1], 16)
+        self.assertTrue(ignored & (1 << (signal.SIGXFSZ - 1)))
+        oversized = Path(self.tmp.name) / "oversized"
+        with patch.object(u, "MAX_DISK", 1024 * 1024), self.assertRaisesRegex(
+                u.Refused, r"\ACommand failed: dd\Z"):
+            updater.run(["/usr/bin/dd", "if=/dev/zero", f"of={oversized}", "bs=1M", "count=2",
+                         "status=none"])
+        self.assertEqual(oversized.stat().st_size, 1024 * 1024)
+
+    def test_update_refuses_a_malformed_commit_before_any_git_work(self):
+        # Both commits reach git argv as positional arguments, so their shape
+        # is checked before the transaction or any fetch exists.
+        for key, value in (("target", ""), ("target", "--upload-pack=x"),
+                           ("expectedLocalHead", "-" * 40), ("expectedLocalHead", None)):
+            with self.subTest(key=key, value=value):
+                updater = self.updater()
+                updater.git = lambda *args, **kwargs: self.fail("git ran")
+                request = dict(repository=REPO, target=self.target, expectedLocalHead=self.base)
+                request[key] = value
+                with self.assertRaisesRegex(u.Refused, r"\AFull SHA-1 required\Z"):
+                    updater.stage_snapshot(request)
+                self.assertIsNone(updater.tx)
+
+    def test_a_fetch_killed_at_the_file_limit_refuses_readably_and_drops_its_partial_pack(self):
+        # Git reports only "invalid index-pack output" when the limit kills
+        # its index-pack child. The partial pack, sitting at the limit, is
+        # the evidence; nothing reads it again, and refused history is never
+        # cleaned up, so it must not stay behind.
+        (self.new_remote / "preview.png").write_bytes(os.urandom(3 * 1024 * 1024))
+        target = self.new_commit("large preview")
+        self.catalog["plugins"][1]["verificationCommit"] = target
+        reason = "Repository exceeds the 1 MiB file size limit"
+        with patch.object(u, "MAX_DISK", 1024 * 1024), self.assertRaisesRegex(
+                u.Refused, r"\A" + reason + r"\Z"):
+            self.updater().execute(dict(self.install, verifiedCommit=target))
+        [tx] = (self.home / ".config/omarchy/plugin-manager-updates").glob("txn-*")
+        self.assertEqual(json.loads((tx / "refused.json").read_text()), {"reason": reason})
+        self.assertEqual(list((tx / "checkout/.git/objects/pack").iterdir()), [])
+        self.assertFalse(self.new_plugin.exists())
 
     def test_install_without_a_section_still_enables_without_placement(self):
         # A service, an overlay or a whole-bar plugin takes no place in the
