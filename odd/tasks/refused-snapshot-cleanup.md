@@ -22,5 +22,8 @@ Branch `fix/refused-snapshot-cleanup`. Limits themselves are unchanged (D1).
 - L9 native review review-a777a77f2da970fa (base f7c8099..2d41a44, 4 lenses) approved, acknowledged, authority burned. Advisory follow-ups (non-blocking): R2-at-limit-fixture-arithmetic, R3-backup-cleared-on-silent-cleanup-failure, R3-internal-error-stage-dropped, R3-limit-refusal-precedence-changed, R4-silent-cleanup-skip-and-cleared-backup, R4-tree-dict-unbounded-past-limit. The earlier lineage review-8676f493ae4e71df stays escalated (terminal) on the pre-fix candidate.
 - L10 independent gentle-ai-verify: S1 PASS (14 differential cases vs df2cdc2, 0 mismatches; reasons printable ASCII, worst case 165 chars), S2 PASS (8 probes: symlinks never followed, anchor mismatch deletes nothing, partial failure keeps the reason, published path untouched, bulk authorization after prepare keeps checkout). Advisory: a failed checkout rmtree skips history too; same-user TOCTOU between check_anchors and rmtree is within the documented threat model.
 
+- L11 whole-branch review review-73290c30fdf4ee70 (base df2cdc2, 4 lenses) approved, acknowledged, authority burned; its advisories repeat L9's plus R2-record-refusal-hides-deletion, R2-refused-history-ambiguous-wording, R3-cleanup-failure-path-untested, R4-internal-error-evidence-dropped (follow-ups) and R2-task-log-self-contradicting-uncommitted-note (fixed in the release commit).
+- L12 user (2026-12-10): "release v1.11.8". Release commit `chore(release): v1.11.8` bumps manifest.json; master fast-forwards to it; annotated tag, GitHub release, new [Verify] issue at the release commit, reply on #27.
+
 ## Next step
-Release v1.11.8 (push, tag, GitHub release, new marketplace [Verify], reply on #27) needs the user's go-ahead.
+Publish v1.11.8, then watch the new [Verify] issue and #27.

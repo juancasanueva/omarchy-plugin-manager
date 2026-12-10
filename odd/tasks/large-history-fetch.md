@@ -65,4 +65,4 @@ Plus README and tests. No change to verification, limits, or catalog logic.
 - 2026-12-10 published: master fast-forwarded and pushed to df2cdc241d08b42e02a982bfcce0fe9cd84af1c7; annotated tag v1.11.7 peels to it; release https://github.com/juancasanueva/omarchy-plugin-manager/releases/tag/v1.11.7 (non-draft, latest, with the downgrade note). New Verify https://github.com/omacom/omarchy-plugin-marketplace/issues/17800 targets df2cdc2. Reply on #27: issuecomment-7590558823; the issue stays open until the reporter confirms.
 
 ## Next step
-Done. Watch #17800 for maintainer findings (reply within 7 days) and #27 for the reporter's confirmation. This log entry is uncommitted on purpose: a push to master would need a Verify retarget.
+Done. #17800 was verified for v1.11.7. The reporter's #27 follow-ups (readable limit refusal, retained refused downloads) continue in odd/tasks/refused-snapshot-cleanup.md and ship in v1.11.8.
