@@ -1025,8 +1025,12 @@ class TransactionTests(unittest.TestCase):
             self.assertEqual(argv[0], "/usr/bin/git")
             self.assertEqual(argv[argv.index("fetch"):], ["fetch", "--quiet", "--no-tags",
                 "--no-recurse-submodules", "--depth=256", "origin", self.target])
+            # Automatic maintenance detaches into its own session, outside the
+            # killed process group and the limits, and repacks the stage while
+            # it is being scanned.
             for setting in ("core.hooksPath=/dev/null", "protocol.allow=never",
-                            "protocol.https.allow=always", "http.followRedirects=false"):
+                            "protocol.https.allow=always", "http.followRedirects=false",
+                            "maintenance.auto=false", "gc.auto=0"):
                 self.assertIn(setting, argv)
             self.assertEqual(options["cwd"], f"/proc/self/fd/{fd}")
             # The install path's host commands: absolute argv arrays, the

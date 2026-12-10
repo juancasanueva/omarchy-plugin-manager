@@ -989,7 +989,11 @@ class Updater:
             "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
             "-c", "http.followRedirects=false", "-c", "http.proxy=", "-c", "credential.helper=",
             "-c", "fetch.recurseSubmodules=false", "-c", "fetch.unpackLimit=1",
-            "-c", "fetch.fsckObjects=true", *args], cwd=stage, extra_env=extra_env, ok=ok, stdin=stdin)
+            "-c", "fetch.fsckObjects=true",
+            # Automatic maintenance detaches into a session of its own, beyond
+            # the killed process group and the limits, and repacks a stage
+            # while it is being scanned.
+            "-c", "maintenance.auto=false", "-c", "gc.auto=0", *args], cwd=stage, extra_env=extra_env, ok=ok, stdin=stdin)
 
     def https_bytes(self, url, cap, max_time):
         raw = self.run(["/usr/bin/curl", "-q", "--fail", "--silent", "--show-error",
