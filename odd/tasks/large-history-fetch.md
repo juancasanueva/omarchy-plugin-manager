@@ -60,6 +60,8 @@ Plus README and tests. No change to verification, limits, or catalog logic.
 
 - 2026-12-10 third review review-72e335ba450833b7 (4 lenses) over the committed range: approved and acknowledged.
 - 2026-12-10 T6: new tests `test_an_update_stopped_at_the_file_limit_refuses_readably_in_both_repositories` and `test_an_installed_commit_outside_the_window_refuses_without_lazy_fetching`. The second fails when GIT_NO_LAZY_FETCH is removed from the helper's env (`True != False`: the old commit was downloaded). Without the variable git exits 1, not 128, because it downloads the missing commit and then cannot reach it across the shallow cut, so the test asserts the download. pinned_update 126/126 (2 runs); full Python 226 run, only the pre-existing QML UI failures; Node 473/473.
+- 2026-12-10 T6 committed as 460503e. Assess `--base-ref 925b667 --committed-only`: risk high, review_due false (`already_reviewed`). Spot check: pinned_update 126/126, Node 473/473.
+- 2026-12-10 user authorized publishing ("yes"): release v1.11.7, Verify request, reply on #27. Verify #16814 was already closed as verified for v1.11.6, so v1.11.7 gets a new [Verify] issue. Release commit `chore(release): v1.11.7` bumps manifest.json; master fast-forwards to it.
 
 ## Next step
-Commit T6, review if due, then release v1.11.7 (release notes: downgrade cleanup hazard), retarget Verify #16814, reply on #27.
+Tag and publish v1.11.7, open the new [Verify] issue at the release commit, reply on #27.
