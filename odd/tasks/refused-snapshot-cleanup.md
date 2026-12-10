@@ -25,5 +25,8 @@ Branch `fix/refused-snapshot-cleanup`. Limits themselves are unchanged (D1).
 - L11 whole-branch review review-73290c30fdf4ee70 (base df2cdc2, 4 lenses) approved, acknowledged, authority burned; its advisories repeat L9's plus R2-record-refusal-hides-deletion, R2-refused-history-ambiguous-wording, R3-cleanup-failure-path-untested, R4-internal-error-evidence-dropped (follow-ups) and R2-task-log-self-contradicting-uncommitted-note (fixed in the release commit).
 - L12 user (2026-12-10): "release v1.11.8". Release commit `chore(release): v1.11.8` bumps manifest.json; master fast-forwards to it; annotated tag, GitHub release, new [Verify] issue at the release commit, reply on #27.
 
+- L13 release-range review review-887a9361db66b53f (df2cdc2..b6058d0, readability + reliability) approved, acknowledged. Checks at b6058d0: Node 473/473, omarchy-plugin-validate exit 0.
+- L14 published: master fast-forwarded and pushed to b6058d00e9dc19301564efb310efdff552770858; annotated tag v1.11.8 peels to it; release https://github.com/juancasanueva/omarchy-plugin-manager/releases/tag/v1.11.8 (non-draft, latest). New Verify https://github.com/omacom/omarchy-plugin-marketplace/issues/17804 targets b6058d0. Reply on #27: issuecomment-7591770802.
+
 ## Next step
-Publish v1.11.8, then watch the new [Verify] issue and #27.
+Watch #17804 for maintainer findings and #27 for the reporter. Advisory follow-ups from the reviews (silent cleanup failure, internal-error evidence, record_refusal naming, untested rmtree failure and partial-pack fallback) are candidates for a later change. L13-L14 are kept out of master until the next change, because a commit on master would move the Verify target.
