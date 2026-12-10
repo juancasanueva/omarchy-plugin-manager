@@ -32,6 +32,7 @@ Plus README and tests. No change to verification, limits, or catalog logic.
 - [x] T4: README: published checkout depth, ancestry proof, layout, size refusal.
 - [x] T4b: Review follow-ups: ignore SIGXFSZ, SHA guard first, pin history origin, per-entry sweep. Tests first.
 - [x] T5: Full suites green; work-unit commits on `fix/large-history-fetch`.
+- [x] T6: Third-review cleanup (authorized 2026-12-10: "yes, clean these"): EFBIG wording, a beyond-window refusal test that proves GIT_NO_LAZY_FETCH is honoured, an update-shaped limit test, one `shape` tuple naming, cleanup out of `require()`, a shared `full_sha`, `to_close`.
 
 ## Acceptance criteria
 - With `MAX_DISK` lowered below the history pack size but above one snapshot, install and update succeed and cleanup removes both transactions.
@@ -57,5 +58,8 @@ Plus README and tests. No change to verification, limits, or catalog logic.
 - 2026-12-10 follow-up review lineage review-564c855997dfa3c2: approved and acknowledged, with 3 advisory findings (downgrade cleanup hazard, which goes in the release notes; no test yet for a base beyond the 256-commit window; SIGXFSZ is ignored for every child, which is low impact because the other children write to pipes).
 - 2026-12-10 commits: 892e626 `fix(update): keep git's automatic maintenance out of transactions` (T3b; pinned_update 121/121 on its own); the next commit holds T1-T4b and this document.
 
+- 2026-12-10 third review review-72e335ba450833b7 (4 lenses) over the committed range: approved and acknowledged.
+- 2026-12-10 T6: new tests `test_an_update_stopped_at_the_file_limit_refuses_readably_in_both_repositories` and `test_an_installed_commit_outside_the_window_refuses_without_lazy_fetching`. The second fails when GIT_NO_LAZY_FETCH is removed from the helper's env (`True != False`: the old commit was downloaded). Without the variable git exits 1, not 128, because it downloads the missing commit and then cannot reach it across the shallow cut, so the test asserts the download. pinned_update 126/126 (2 runs); full Python 226 run, only the pre-existing QML UI failures; Node 473/473.
+
 ## Next step
-Human decision: push and PR, or release (e.g. v1.11.7). Release notes must mention that downgrading after an update leaves `history/` that older cleanup refuses. Retarget marketplace Verify #16814 to the release commit. Reply on issue #27.
+Commit T6, review if due, then release v1.11.7 (release notes: downgrade cleanup hazard), retarget Verify #16814, reply on #27.

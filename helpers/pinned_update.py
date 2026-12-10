@@ -151,6 +151,10 @@ def require(condition, message):
         raise Refused(message)
 
 
+def full_sha(value):
+    return type(value) is str and SHA.fullmatch(value) is not None
+
+
 def size_limit_reason():
     return "Repository exceeds the %d MiB file size limit" % (MAX_DISK // (1024 * 1024))
 
@@ -1547,29 +1551,31 @@ class Updater:
     def fetch(self, stage, sha, shape=SNAPSHOT_FETCH):
         self.git(stage, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", *shape, "origin", sha)
 
-    def fetch_bounded(self, stage, sha, *shape):
+    def fetch_bounded(self, stage, sha, shape=SNAPSHOT_FETCH):
         """fetch, leaving nothing behind when it fails.
 
-        A limit that kills index-pack leaves its partial pack in place and
-        Git reports only "invalid index-pack output"; a pack that reached
+        When the file limit stops index-pack (its write fails with EFBIG,
+        SIGXFSZ being ignored), the partial pack stays in place and Git
+        reports only "invalid index-pack output"; a pack that stopped at
         MAX_DISK is the evidence, so the refusal names the limit. Refused
         transactions are never cleaned up, so the partial files go now.
         """
         try:
-            self.fetch(stage, sha, *shape)
+            self.fetch(stage, sha, shape)
         except Refused:
-            require(not self.drop_partial_packs(stage), size_limit_reason())
+            reached_limit = self.drop_partial_packs(stage)
+            require(not reached_limit, size_limit_reason())
             raise
 
     @staticmethod
     def drop_partial_packs(stage):
         """Best effort; True when a dropped file had reached MAX_DISK."""
-        reached, opened = False, []
+        reached, to_close = False, []
         try:
             current = stage
             for name in (".git", "objects", "pack"):
                 current = os.open(name, DIR, dir_fd=current)
-                opened.append(current)
+                to_close.append(current)
             with os.scandir(current) as entries:
                 for entry in entries:
                     # One entry that cannot be read or removed costs only itself.
@@ -1582,7 +1588,7 @@ class Updater:
         except OSError:
             pass
         finally:
-            for fd in reversed(opened):
+            for fd in reversed(to_close):
                 os.close(fd)
         return reached
 
@@ -1799,8 +1805,13 @@ class Updater:
         return stage
 
     def fetch_stage(self, stage, request):
-        """Exactly the requested commit, proven to be what arrived."""
-        require(SHA.fullmatch(request["target"] or ""), "Full SHA-1 required")
+        """Exactly the requested commit, proven to be what arrived.
+
+        The shape check is the install path's: an unverified install only
+        resolves its target just before this. Updates checked it, with the
+        installed commit, before their transaction existed.
+        """
+        require(full_sha(request["target"]), "Full SHA-1 required")
         self.fetch_bounded(stage, request["target"])
         fetched = self.git(stage, "rev-parse", "FETCH_HEAD^{commit}").decode().strip()
         require(fetched == request["target"], "Fetched object is not the requested commit")
@@ -1816,8 +1827,8 @@ class Updater:
         Both commits reach Git as positional arguments, so their shape is
         checked before anything exists.
         """
-        require(all(type(request[key]) is str and SHA.fullmatch(request[key])
-                    for key in ("target", "expectedLocalHead")), "Full SHA-1 required")
+        require(full_sha(request["target"]) and full_sha(request["expectedLocalHead"]),
+                "Full SHA-1 required")
         stage = self.open_stage(request)
         self.prove_ancestry(request)
         self.fetch_bounded(stage, request["expectedLocalHead"])

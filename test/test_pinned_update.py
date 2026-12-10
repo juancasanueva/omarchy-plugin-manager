@@ -357,8 +357,8 @@ class TransactionTests(unittest.TestCase):
         outer = self
 
         class RevokingUpdater(fixture):
-            def fetch(worker, stage, sha, *shape):
-                super().fetch(stage, sha, *shape)
+            def fetch(worker, stage, sha, shape=u.SNAPSHOT_FETCH):
+                super().fetch(stage, sha, shape)
                 if sha == outer.new_target:
                     outer.catalog["plugins"][0]["verificationStatus"] = "unverified"
 
@@ -1304,7 +1304,7 @@ class TransactionTests(unittest.TestCase):
                 updater.fetch = lambda *_: u.require(False, "fetch failure")
             elif phase == "wrong-object":
                 original = updater.fetch
-                updater.fetch = lambda stage, sha, *shape: original(stage, self.tip, *shape)
+                updater.fetch = lambda stage, sha, shape=u.SNAPSHOT_FETCH: original(stage, self.tip, shape)
             elif phase == "unavailable":
                 self.request["verifiedCommit"] = "1" * 40
                 self.catalog["plugins"][0]["verificationCommit"] = "1" * 40
@@ -1362,10 +1362,10 @@ class TransactionTests(unittest.TestCase):
         updater = self.updater()
         original = updater.fetch
 
-        def fetch(stage, sha, *shape):
+        def fetch(stage, sha, shape=u.SNAPSHOT_FETCH):
             with self.assertRaisesRegex(u.Refused, "Another pinned update"):
                 self.updater().execute(self.request)
-            original(stage, sha, *shape)
+            original(stage, sha, shape)
         updater.fetch = fetch
         self.assertEqual(updater.execute(self.request)["status"], "updated")
 
@@ -1664,6 +1664,58 @@ class TransactionTests(unittest.TestCase):
                          "status=none"])
         self.assertEqual(oversized.stat().st_size, 1024 * 1024)
 
+    def test_an_update_stopped_at_the_file_limit_refuses_readably_in_both_repositories(self):
+        # The update shape fetches into two repositories: the commits-only
+        # proof passes, the target's snapshot reaches the limit.
+        (self.remote / "preview.png").write_bytes(os.urandom(3 * 1024 * 1024))
+        target = self.commit("large preview")
+        self.catalog["plugins"][0]["verificationCommit"] = target
+        reason = "Repository exceeds the 1 MiB file size limit"
+        with patch.object(u, "MAX_DISK", 1024 * 1024), self.assertRaisesRegex(
+                u.Refused, r"\A" + reason + r"\Z"):
+            self.updater().execute(dict(self.request, verifiedCommit=target))
+        [tx] = (self.home / ".config/omarchy/plugin-manager-updates").glob("txn-*")
+        self.assertEqual(json.loads((tx / "refused.json").read_text()), {"reason": reason})
+        for repo in ("checkout", "history"):
+            self.assertEqual(list((tx / repo / ".git/objects/pack").glob("tmp_*")), [], repo)
+        self.assertEqual((self.plugin / "Main.qml").read_text(), "base")
+
+    def test_an_installed_commit_outside_the_window_refuses_without_lazy_fetching(self):
+        # The proof is a filtered clone: an installed commit older than the
+        # window is a missing object, and in such a repository Git would
+        # fetch it, and its history, from origin on demand.
+        with patch.object(u, "HISTORY_FETCH", ("--filter=tree:0", "--depth=1")), \
+                self.assertRaisesRegex(u.Refused, r"\ACommand failed: git\Z"):
+            self.updater().execute(self.request)
+        self.assertEqual((self.plugin / "Main.qml").read_text(), "base")
+        # The installed Git honours GIT_NO_LAZY_FETCH: with it, the old
+        # commit is never downloaded; without it, asking downloads it.
+        updater = self.updater()
+        proof = Path(self.tmp.name) / "proof"
+        self.git("init", "-q", "--template=", str(proof))
+        self.git("-C", str(proof), "config", "remote.origin.url", "file://" + str(self.remote))
+        fd = os.open(proof, u.DIR)
+        try:
+            file_transport = ("-c", "protocol.file.allow=always")
+            allow = {"GIT_ALLOW_PROTOCOL": "file"}
+            updater.git(fd, *file_transport, "fetch", "--quiet", "--no-tags", "--filter=tree:0",
+                        "--depth=1", "origin", self.target, extra_env=allow)
+            question = (*file_transport, "merge-base", "--is-ancestor", self.base, self.target)
+            def downloaded():
+                try:
+                    updater.git(fd, "cat-file", "-e", self.base)
+                    return True
+                except u.Refused:
+                    return False
+            # The helper's own environment first, then with the variable off.
+            for lazy in (None, "0"):
+                env = allow if lazy is None else {**allow, "GIT_NO_LAZY_FETCH": lazy}
+                with self.subTest(lazy=lazy), self.assertRaisesRegex(u.Refused, "Command failed: git"):
+                    updater.git(fd, *question, extra_env=env)
+                self.assertEqual(downloaded(), lazy == "0")
+        finally:
+            os.close(fd)
+
     def test_update_refuses_a_malformed_commit_before_any_git_work(self):
         # Both commits reach git argv as positional arguments, so their shape
         # is checked before the transaction or any fetch exists.
@@ -1678,11 +1730,12 @@ class TransactionTests(unittest.TestCase):
                     updater.stage_snapshot(request)
                 self.assertIsNone(updater.tx)
 
-    def test_a_fetch_killed_at_the_file_limit_refuses_readably_and_drops_its_partial_pack(self):
-        # Git reports only "invalid index-pack output" when the limit kills
-        # its index-pack child. The partial pack, sitting at the limit, is
-        # the evidence; nothing reads it again, and refused history is never
-        # cleaned up, so it must not stay behind.
+    def test_a_fetch_stopped_at_the_file_limit_refuses_readably_and_drops_its_partial_pack(self):
+        # When index-pack's write fails at the limit (EFBIG, SIGXFSZ being
+        # ignored), Git reports only "invalid index-pack output". The partial
+        # pack, stopped exactly at the limit, is the evidence; nothing reads
+        # it again, and refused history is never cleaned up, so it must not
+        # stay behind.
         (self.new_remote / "preview.png").write_bytes(os.urandom(3 * 1024 * 1024))
         target = self.new_commit("large preview")
         self.catalog["plugins"][1]["verificationCommit"] = target
@@ -1888,7 +1941,8 @@ class TransactionTests(unittest.TestCase):
             raise AssertionError("the catalog is not consulted for an unverified install")
         updater.catalog_bytes = never
         fetched, original = [], updater.fetch
-        updater.fetch = lambda stage, sha: fetched.append(sha) or original(stage, sha)
+        updater.fetch = lambda stage, sha, shape=u.SNAPSHOT_FETCH: (
+            fetched.append(sha) or original(stage, sha, shape))
 
         result = updater.execute(self.tip_install)
         self.assertEqual(result, {"status": "installed"})
