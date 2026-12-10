@@ -1797,8 +1797,8 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(json.loads((tx / "refused.json").read_text()), {"reason": "Snapshot exceeds limits"})
 
     def test_a_snapshot_over_the_file_count_names_the_count_and_the_limit(self):
-        # manifest.json and BarWidget.qml make 1000 files: one over the limit.
-        self.assert_snapshot_refused("Snapshot exceeds limits: 1000 files (limit 999)", 998)
+        # manifest.json and BarWidget.qml make 1001 files: one over the limit.
+        self.assert_snapshot_refused("Snapshot exceeds limits: 1001 files (limit 1000)", 999)
 
     def test_a_snapshot_with_a_file_over_the_file_limit_names_its_size(self):
         self.assert_snapshot_refused(
@@ -1811,16 +1811,16 @@ class TransactionTests(unittest.TestCase):
             "Snapshot exceeds limits: 21.1 MiB in total (limit 16 MiB)", 0, [7 * MIB] * 3)
 
     def test_a_snapshot_over_every_limit_names_each_one(self):
-        reason = ("Snapshot exceeds limits: 1001 files (limit 999), 18.1 MiB in total"
+        reason = ("Snapshot exceeds limits: 1001 files (limit 1000), 18.1 MiB in total"
                   " (limit 16 MiB), 2 files over the 8 MiB file limit (largest 9 MiB)")
         self.assertLessEqual(len(reason), 200)
         self.assert_snapshot_refused(reason, 997, [9 * MIB, 9 * MIB])
 
     def test_a_snapshot_at_every_limit_still_installs(self):
-        # Exactly 999 files and 16 MiB in total, one file of exactly 8 MiB.
+        # Exactly 1000 files and 16 MiB in total, one file of exactly 8 MiB.
         # manifest.json and BarWidget.qml (which holds the commit text
         # "assets") are the fixture's own two files.
-        small = 999 - 2 - 2
+        small = 1000 - 2 - 2
         fixture = len((self.new_remote / "manifest.json").read_bytes()) + len("assets")
         result = self.install_snapshot(small, [8 * MIB, 8 * MIB - small - fixture])
         self.assertEqual(result, {"status": "installed"})

@@ -95,7 +95,7 @@ PROJECTED_KEYS = ("id", "name", "description", "author", "version", "category", 
                   "verificationCommit")
 MAX_TREE = 16 * 1024 * 1024
 MAX_TREE_FILE = 8 * 1024 * 1024
-MAX_TREE_ENTRIES = 999
+MAX_TREE_ENTRIES = 1000
 MAX_DISK = 128 * 1024 * 1024
 # A snapshot fetch carries one commit's files; the ancestry proof carries the
 # last 256 commits without trees or blobs. Neither grows with how often a
@@ -165,7 +165,8 @@ def size_limit_reason():
 
 def mib(size):
     """Bytes as MiB rounded up to 0.1, so a size just over a limit never reads as equal to it."""
-    return "%g" % (math.ceil(size * 10 / (1024 * 1024)) / 10)
+    tenths = math.ceil(size * 10 / (1024 * 1024))
+    return "%d" % (tenths // 10) if tenths % 10 == 0 else "%d.%d" % divmod(tenths, 10)
 
 
 def snapshot_limit_reason(count, total, oversized, largest):
@@ -1579,9 +1580,10 @@ class Updater:
         When the file limit stops index-pack (its write fails with EFBIG,
         SIGXFSZ being ignored), the partial pack stays in place and Git
         reports only "invalid index-pack output"; a pack that stopped at
-        MAX_DISK is the evidence, so the refusal names the limit. Refused
-        transactions are never cleaned up, so the partial files go now (the
-        rest of the unvetted repositories go with the refusal itself).
+        MAX_DISK is the evidence, so the refusal names the limit. The
+        refusal normally deletes the whole unvetted stage (drop_unvetted_stage);
+        dropping the partial packs here is the fallback for when it cannot,
+        since refused transactions are never cleaned up afterwards.
         """
         try:
             self.fetch(stage, sha, shape)
@@ -1999,13 +2001,14 @@ class Updater:
             if self.published or not self.absent(self.tx, "prepared.json"):
                 return
             self.check_anchors()
+            # Cleared before anything goes, so a deletion that fails partway
+            # never leaves a refused update naming an incomplete checkout.
+            self.backup = ""
             for name in ("checkout", HISTORY):
                 if not self.absent(self.tx, name):
                     # The fd-based rmtree never follows a symlink.
                     shutil.rmtree(name, dir_fd=self.tx)
             os.fsync(self.tx)
-            # The staged checkout a refused update would name is gone.
-            self.backup = ""
         except Exception:
             pass
 
