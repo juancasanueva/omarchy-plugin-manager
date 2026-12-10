@@ -488,6 +488,9 @@ target's last 256 commits without trees or blobs, and is never published; the
 staged checkout fetches the installed commit and the target, one snapshot
 each. Git runs with lazy fetching and automatic maintenance off, so no
 command fetches more than it names and no detached repack outlives it.
+Git also resolves a fetched pack on one thread (`pack.threads=1`): one thread
+per core would reserve more memory than the transaction's 768 MiB address-space
+limit on many-core machines, and every fetch would fail as `Command failed: git`.
 Ignored files are copied into the new checkout byte for byte, keeping their
 executable bit, and are checked again just before the exchange: one that
 changes or appears mid-update refuses it. The originals stay in the backup.

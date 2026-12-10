@@ -1,6 +1,7 @@
 """Transaction tests use disposable Git repositories, never installed plugins."""
 import sys
 sys.dont_write_bytecode = True
+import base64
 import importlib.util
 import io
 import json
@@ -1815,6 +1816,29 @@ class TransactionTests(unittest.TestCase):
                   " (limit 16 MiB), 2 files over the 8 MiB file limit (largest 9 MiB)")
         self.assertLessEqual(len(reason), 200)
         self.assert_snapshot_refused(reason, 997, [9 * MIB, 9 * MIB])
+
+    def test_a_fetch_resolves_deltas_within_the_memory_limit_whatever_the_core_count(self):
+        # index-pack starts one delta-resolving thread per core, and on a
+        # 32-core machine their reservations exceed RLIMIT_AS (#28). Git config
+        # from the environment stands in for the core count; the helper's own
+        # -c options must win over it. Similar files make a pack with deltas;
+        # it is packed here, with Git's default threads and no limits, the way
+        # a real host serves one. The local fixture remote's upload-pack runs
+        # under the helper's limits and then only reuses those deltas.
+        # 300 files of 46 KiB: enough deltas to start every thread, under the
+        # 16 MiB snapshot limit.
+        common = base64.b64encode(os.urandom(35000)).decode()
+        for index in range(300):
+            (self.new_remote / f"part-{index}.txt").write_text(f"{common}\nvariant {index}\n")
+        target = self.new_commit("deltas")
+        self.git("-C", str(self.new_remote), "repack", "-a", "-d", "-q")
+        self.catalog["plugins"][1]["verificationCommit"] = target
+        updater = self.updater()
+        updater.env = {**updater.env, "GIT_CONFIG_COUNT": "1",
+                       "GIT_CONFIG_KEY_0": "pack.threads", "GIT_CONFIG_VALUE_0": "64"}
+        result = updater.execute(dict(self.install, verifiedCommit=target))
+        self.assertEqual(result, {"status": "installed"})
+        self.assertTrue((self.new_plugin / "part-299.txt").exists())
 
     def test_a_snapshot_at_every_limit_still_installs(self):
         # Exactly 1000 files and 16 MiB in total, one file of exactly 8 MiB.

@@ -1039,7 +1039,11 @@ class Updater:
             # Automatic maintenance detaches into a session of its own, beyond
             # the killed process group and the limits, and repacks a stage
             # while it is being scanned.
-            "-c", "maintenance.auto=false", "-c", "gc.auto=0", *args], cwd=stage, extra_env=extra_env, ok=ok, stdin=stdin)
+            "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+            # index-pack otherwise starts one thread per core, and on a
+            # many-core machine their stack and arena reservations exceed
+            # RLIMIT_AS, so thread creation fails (#28).
+            "-c", "pack.threads=1", *args], cwd=stage, extra_env=extra_env, ok=ok, stdin=stdin)
 
     def https_bytes(self, url, cap, max_time):
         raw = self.run(["/usr/bin/curl", "-q", "--fail", "--silent", "--show-error",
